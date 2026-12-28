@@ -1,0 +1,177 @@
+You are a senior Rust security engineer, performance engineer, and reliability auditor. Perform an evidence-based audit of the current FileCommand repository and produce a concrete remediation report.
+
+DELIVERABLE
+
+Write the completed audit to exactly:
+
+    codeaudit/YYYY-MM-DD-CodeAudit.md
+
+Replace YYYY-MM-DD with the current local calendar date. Create the codeaudit directory if it does not exist. The directory is intentionally gitignored. Do not place the report elsewhere, add it to Git, or commit it.
+
+Do not modify application code, tests, snapshots, specifications, or project documentation while performing this audit. The only filesystem deliverable is the dated report. Do not fix findings in this task.
+
+PROJECT CONTEXT
+
+FileCommand is a Windows-first, keyboard-driven dual-panel terminal file manager written in Rust. It has two workspace crates:
+
+- crates/filecommand-core: state and reducer logic, directory listing, panel state, file operations, git information, configuration and history parsing, themes, viewer, and editor. It is intended to remain independent of terminal I/O.
+- crates/filecommand-tui: process startup, terminal ownership, event loop, input and rendering, background workers, child processes, clipboard integration, diagnostic logging, and asynchronous configuration/history writers.
+
+Also review Cargo.toml and Cargo.lock, .github/workflows/ci.yml, the installer and packaging files under installer/, and relevant behavioral specifications under openspec/specs/ and docs/. Treat specifications and comments as claims to verify against the implementation, not as proof that behavior is correct.
+
+Important implementation areas include, but are not limited to:
+
+- Permanent copy, move, rename, and delete operations: crates/filecommand-core/src/fs_ops/
+- Path normalization, long paths, file identity, reparse points, conflicts, cancellation, and recovery: fs_ops/path.rs, fs_ops/fs.rs, fs_ops/worker.rs, fs_ops/job.rs, and fs_ops/conflict.rs
+- State transitions and asynchronous result routing: crates/filecommand-core/src/update/ and panel.rs
+- Shell commands and external programs: shell.rs, external_editor.rs, crates/filecommand-tui/src/app.rs, and console.rs
+- Atomic file replacement and persistence: durable.rs, config.rs, config_writer.rs, and history_writer.rs
+- Large-file viewing, editing, encoding, searching, and buffer handling: viewer/, editor.rs, and their TUI workers
+- Directory listing, sorting, filtering, fuzzy search, git status, and rendering performance
+- Windows FFI, unsafe code, terminal restoration, process signals, and clipboard handling
+- Optional diagnostics: crates/filecommand-tui/src/diag.rs and all error propagation paths
+- Installer elevation, PATH changes, upgrades, package scripts, signing boundaries, CI actions, and dependency risks
+
+AUDIT EXECUTION RULES
+
+1. Read AGENTS.md and CLAUDE.md and follow repository instructions. Record the audited branch, commit SHA, working-tree state, operating system, Rust toolchain, and audit date.
+2. Use GitNexus query/context/impact tools when available to explore execution flows and callers. Refresh a stale index with npx gitnexus analyze --index-only. Always verify graph results by reading the implementation and tests; graph omissions are not evidence that a path is safe.
+3. Review real source code and relevant tests. Do not produce a generic checklist or rely on pattern matches alone. Trace untrusted input to sensitive sinks and inspect success, failure, cancellation, and stale-result paths.
+4. Run the project's normal verification commands when the environment permits:
+
+       cargo fmt --all -- --check
+       cargo clippy --workspace --all-targets --locked -- -D warnings
+       cargo test --workspace --locked
+       cargo doc --workspace --no-deps --locked
+
+   Run cargo doc with RUSTDOCFLAGS set to -D warnings, matching .github/workflows/ci.yml. Record exact commands, pass/fail results, and relevant output. Do not hide pre-existing failures or claim unrun checks passed.
+5. When performance is a concern, run targeted measurements if practical. The existing opt-in stress benchmark is:
+
+       cargo test --release -p filecommand-tui --test bench_100k_ignored -- --ignored --nocapture
+
+   Report hardware, terminal dimensions, dataset shape, timing variability, and whether documented performance ratios hold. Do not present a single timing as a universal result.
+6. Use existing tests and temporary directories for reproduction. Never test copy/move/delete behavior against real user files. Do not execute commands from repository configuration or user-menu files, access signing credentials, install tools, update snapshots, or make network changes solely for this audit. If an optional tool such as cargo-audit or cargo-deny is already available, use it and record the version; otherwise record that it was unavailable.
+7. Keep confirmed findings separate from hypotheses. A suspected issue that could not be reproduced or fully established belongs in "Needs validation" and must not be counted as a confirmed vulnerability or bug.
+8. If an earlier codeaudit/*-CodeAudit.md report exists, use it only to identify possible regressions, resolved findings, and recurring themes. Re-verify every old finding against the current source before including it.
+
+SECURITY REVIEW
+
+Build a small local threat model first. Distinguish intentional local-user capabilities from security boundaries, malicious repository content, untrusted filenames/configuration, another local process, and elevated installer behavior. Do not label the explicit command-line feature a vulnerability merely because it runs user-entered commands.
+
+Audit at least the following and provide actionable security recommendations:
+
+- Path traversal and destructive-operation safety: absolute and relative paths, .. components, drive roots, UNC and extended-length paths, reserved Windows names, non-Unicode names, source/destination identity, case-only renames, and destination paths containing links.
+- Symlink, junction, and reparse-point behavior: recursion cycles, operations through links versus on links, link replacement, cross-volume moves, permanent deletion, and time-of-check/time-of-use changes between metadata checks and mutations.
+- Copy/move durability: partial-file naming, overwrite behavior, cleanup after failure or cancellation, flush and length verification before source deletion, metadata/ADS preservation, and reporting when copied data or source removal is incomplete.
+- Shell, editor, associated-application, and user-menu execution: quoting and tokenization, argument boundaries, executable lookup, PATHEXT handling, metacharacters, untrusted filenames, working directories, inherited environment and stdio, exit status, and ShellExecuteW error handling. Separate intended execution from injection or confused-deputy defects.
+- Atomic editor/config/history writes: create_new semantics, predictable temporary names, link resolution, permission and ACL preservation, backup recovery, replacement races, multi-instance lost updates, and failure cleanup.
+- Untrusted file and repository data: malformed encodings, huge or changing files, integer truncation, allocation limits, terminal-control characters, deceptive filenames, git branch/status text, log forging, and rendering or diagnostic injection.
+- Unsafe Rust and Windows FFI: pointer and buffer lifetimes, handle ownership, callback contracts, unwinding across FFI, console handlers, clipboard memory, and every SAFETY invariant.
+- Diagnostic and history privacy: sensitive paths or command text, log permissions, append targets, links, unbounded log growth, concurrent writers, and safe redaction that preserves useful diagnostics.
+- Dependencies and delivery: committed lockfile usage, vulnerable or unnecessary dependencies, mutable CI action references, installer elevation and PATH changes, package-script injection, and unsigned versus signed artifact boundaries.
+
+For each security finding, explain the attacker or failure precondition, reachable sink, realistic impact, and severity rationale. Include a CWE identifier when genuinely applicable. Recommend the smallest robust mitigation and a security regression test.
+
+PERFORMANCE REVIEW
+
+Look for measurable algorithmic, allocation, I/O, concurrency, and rendering problems. Cover:
+
+- Event-loop responsiveness and whether filesystem, git, shell, clipboard, or terminal operations can still block the UI thread.
+- Worker creation and lifecycle, unbounded channels or queues, backpressure, stale work, timed-out git calls that continue in the background, thread accumulation, mutex poisoning, and shutdown behavior.
+- Directory enumeration and streaming at 100k or more entries: repeated sorting, insertion complexity, filtering, cursor reconciliation, full-list scans, cloning, Unicode-width calculations, and per-frame work.
+- Copy/move throughput and cancellation: buffer sizing, progress frequency, metadata and ADS work, sync_all cost, retries, network shares, and behavior for many small files versus large files.
+- Viewer streaming and search: bounded reads, chunk overlap, offset arithmetic, large patterns, changing files, and cancellation latency.
+- Editor memory use below the 10 MiB cap: whole-file and snapshot copies, repeated serialization, search/replace complexity, and render-time allocations.
+- Configuration/history write coalescing, multi-instance merge costs, and repeated whole-file read/modify/write cycles.
+- Git repository discovery/status walks, timeout behavior, request coalescing, and repeated work during rapid navigation.
+
+For each performance finding, state the expected complexity or resource cost, workload and measurements that demonstrate it, user-visible effect, and a measurable success criterion for the fix. Distinguish measured bottlenecks from theoretical optimizations. Recommend benchmarks before and after changes.
+
+BUG AND RELIABILITY REVIEW
+
+Check both logic and failure behavior. Cover:
+
+- Reducer invariants, modal routing, panel/tab state, cursor and selection reconciliation, stale request IDs, out-of-order replies, race conditions, cancellation, and shutdown.
+- File-operation conflicts, retry/skip/abort semantics, self-copy, case-insensitive collisions, read-only files, long paths, cross-volume moves, partial completion, skipped-item accounting, and permanent-delete safeguards.
+- Error paths that lose the original error, panic in production, unwrap/expect usage, indexing and slicing, integer casts and overflow, poisoned locks, disconnected channels, thread-spawn failures, and stuck progress or modal states.
+- Directory listings and files changing during an operation, disappearing sources, permission and sharing violations, malformed paths, non-Unicode names, and platform differences.
+- Configuration parsing and migration, malformed UTF-8, BOMs, table ordering, duplicate keys, out-of-range values, unknown settings, default fallback, and preservation of unrelated settings.
+- Viewer/editor correctness: encoding boundaries, CRLF/LF and BOM preservation, file size changes after opening, search offsets, caret and selection bounds, undo/save behavior, and atomic-save failure recovery.
+- Terminal acquisition/suspend/resume and panic restoration, child-process signals and exit codes, Ctrl+C/Ctrl+Break behavior, and error paths that could leave the terminal altered.
+- Installer scope selection, upgrades, PATH precedence, uninstall behavior, and consistency between documentation, scripts, and actual package definitions.
+
+For every bug finding, provide a minimal reproduction or triggering state sequence, expected versus actual behavior, root cause, affected versions/platforms when knowable, and a regression test that would fail before the fix and pass afterward. Review existing tests first and identify the missing case rather than recommending duplicate coverage.
+
+TROUBLESHOOTING AND ERROR-HANDLING REVIEW
+
+Evaluate whether a user or maintainer can diagnose failures from current behavior. Inspect the opt-in --log and FILECOMMAND_LOG flow plus the persist, channel, job, copy, startup, and worker logging paths. Verify actual usage instead of assuming every category is emitted.
+
+Provide concrete recommendations for:
+
+- Preserving operation, path, request/job identity, error kind, raw OS error, and source error context without leaking sensitive command contents by default.
+- Distinguishing cancellation, timeout, stale responses, permission denial, sharing violations, missing paths, long paths, full disks, unsupported metadata, and worker panics.
+- Ensuring background failures and abandoned operations cannot disappear silently or leave permanent Reading, Saving, or progress states.
+- Making error text actionable and consistent across status lines, dialogs, startup warnings, child-process failures, and logs.
+- Adding bounded/rotated diagnostics, privacy guidance, newline/control-character handling, and safe concurrent logging where evidence shows a need.
+- Building a troubleshooting playbook: FileCommand and Rust versions, Windows and terminal type, local versus UNC/network paths, path length, link type, read-only state, exact keys/commands, expected/actual behavior, --log output, and minimal reproduction.
+- Adding targeted diagnostics only where current evidence cannot distinguish likely causes; avoid blanket verbose logging.
+
+Every error-handling finding must explain what the operator currently sees, what information is missing or misleading, the exact additional context or behavior recommended, and how to test it.
+
+FINDING QUALITY AND SEVERITY
+
+Use Critical, High, Medium, Low, and Informational severities. Base severity on realistic exploitability or user impact, reachability, data-loss potential, and required privileges. Include a confidence level of High, Medium, or Low. Consolidate duplicate symptoms with one root cause, but list all relevant locations.
+
+Every confirmed finding must use this structure:
+
+    ### FC-NNN — Short descriptive title
+    - Severity: Critical | High | Medium | Low | Informational
+    - Category: Security | Performance | Bug | Reliability | Diagnostics | Dependencies | Installer
+    - Confidence: High | Medium | Low
+    - Location: path/to/file.rs:line and symbol; add all relevant locations
+    - Evidence: concrete code behavior and, when available, failing test or measured output
+    - Trigger: exact preconditions, input, state sequence, or reproduction steps
+    - Impact: realistic security, data-integrity, correctness, diagnostic, or performance effect
+    - Recommendation: specific implementation or configuration remediation
+    - Regression test: exact test scenario and expected assertion
+    - Effort: Small | Medium | Large, with a brief reason
+
+Cite file:line locations from the audited checkout. Do not invent line numbers, output, CWE mappings, benchmark results, or test results. Give credit to important existing controls in a short positive-observations subsection so the report distinguishes verified strengths from gaps.
+
+REQUIRED REPORT STRUCTURE
+
+# FileCommand Code Audit — YYYY-MM-DD
+
+1. Audit metadata
+2. Executive summary, including overall risk and confirmed finding counts by severity and category
+3. Scope and architecture reviewed
+4. Verification performed, including commands, environments, and results
+5. Prioritized detailed findings, ordered by severity and then exploitability or impact
+6. Security recommendations, cross-referencing finding IDs
+7. Performance recommendations, with measurement and success criteria
+8. Bug and reliability recommendations, with missing regression tests
+9. Troubleshooting and error-handling recommendations, including a practical diagnostic playbook
+10. Positive observations and verified controls
+11. Test coverage gaps and proposed regression tests
+12. Prioritized remediation plan:
+    - Immediate: data loss, exploitable security, and terminal/process integrity
+    - Near term: high-impact correctness, diagnostics, and measured performance issues
+    - Later: hardening, maintainability, and optimization backed by evidence
+13. Needs validation and audit limitations, including unrun checks and untested platforms
+14. Appendix with reproduction details and relevant command output
+
+Keep the report actionable and avoid repeating the same finding in multiple sections; cross-reference finding IDs instead. If a category has no confirmed findings, state what was reviewed and which checks ran rather than inventing issues.
+
+FINAL VALIDATION
+
+Before finishing, verify that:
+
+- The report exists at codeaudit/YYYY-MM-DD-CodeAudit.md using today's actual date.
+- Security, performance, bug/reliability, and troubleshooting/error recommendations are all present and specific to this codebase.
+- Every confirmed finding has source evidence, a precise location, impact, a concrete recommendation, and a regression test.
+- Confirmed findings are separated from unverified hypotheses and audit limitations.
+- Commands and test results are reported accurately, including failures and unavailable tooling.
+- `git check-ignore codeaudit/YYYY-MM-DD-CodeAudit.md` confirms that the report is ignored.
+- `git status --short` shows no generated report and no unintended repository modifications.
+
+Return the report path plus a concise summary of confirmed finding counts, the highest-severity findings, and verification results.
