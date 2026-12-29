@@ -1,0 +1,3 @@
+schema: spec-driven
+created: 2026-12-28
+goal: Prevent growing files from bypassing the 10 MiB editor allocation limit.
