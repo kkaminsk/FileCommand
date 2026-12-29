@@ -1,0 +1,4 @@
+schema: spec-driven
+created: 2026-12-28
+goal: Prevent unchecked conflict Rename targets and check-to-rename races from
+  replacing files.
