@@ -1,0 +1,4 @@
+schema: spec-driven
+created: 2026-12-28
+goal: Distinguish real I/O errors from EOF, truncation, no match, cancellation,
+  and stale replies.
