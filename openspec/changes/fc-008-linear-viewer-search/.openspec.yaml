@@ -1,0 +1,3 @@
+schema: spec-driven
+created: 2026-12-28
+goal: Eliminate one-byte advancement and naive matching blowups for large patterns.
