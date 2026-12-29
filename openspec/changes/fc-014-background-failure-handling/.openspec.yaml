@@ -1,0 +1,4 @@
+schema: spec-driven
+created: 2026-12-28
+goal: Prevent background lifecycle failures from panicking the UI or silently
+  disabling persistence.
